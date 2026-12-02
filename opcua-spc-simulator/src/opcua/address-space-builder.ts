@@ -102,6 +102,11 @@ export class AddressSpaceBuilder {
   private heartbeatSimulationEnabled: boolean = true;
   private storageFillOverride: number | null = null;
   private metricsIntervalId: ReturnType<typeof setInterval> | null = null;
+  /** Plage des NodeId numériques du modèle étendu */
+  private extendedIdCounter: number = 9000;
+  private startThreshold: UAVariable | null = null;
+  private stopThreshold: UAVariable | null = null;
+  private stringInfo1: UAVariable | null = null;
 
   constructor(
     addressSpace: AddressSpace,
@@ -166,6 +171,52 @@ export class AddressSpaceBuilder {
       // Use numeric NodeId format: i=NNNNN
       return `i=${this.numericIdCounter++}`;
     }
+  }
+
+  /**
+   * NodeId d'un nœud du modèle étendu. En format numérique, il prend sa propre plage (9000+) :
+   * activer l'option ne décale pas les NodeId des autres nœuds, déjà adressés côté client.
+   */
+  private generateExtendedNodeId(path: string): string {
+    return this.options.nodeIdFormat === 'string' ? `s=${path}` : `i=${this.extendedIdCounter++}`;
+  }
+
+  /** Variable Double inscriptible d'une condition de déclenchement (modèle étendu). */
+  private addConditionDouble(parent: UAObject, prefix: string, name: string): UAVariable {
+    return this.namespace.addVariable({
+      nodeId: this.generateExtendedNodeId(`${prefix}.${name}`),
+      componentOf: parent,
+      browseName: name,
+      displayName: name,
+      dataType: DataType.Double,
+      value: { dataType: DataType.Double, value: 0 },
+      accessLevel: AccessLevelFlag.CurrentRead | AccessLevelFlag.CurrentWrite,
+      userAccessLevel: AccessLevelFlag.CurrentRead | AccessLevelFlag.CurrentWrite,
+    });
+  }
+
+  /**
+   * Contrôle de la configuration au « Configure ». Modèle étendu : règle du modèle de données
+   * (StartCondition.Threshold ≥ StopCondition.Threshold), sinon ConfigurationError (9).
+   * Renvoie le message d'erreur, '' si la configuration est acceptée.
+   */
+  private checkConfiguration(): string {
+    if (!this.startThreshold || !this.stopThreshold) return '';
+    const start = Number(this.startThreshold.readValue().value.value) || 0;
+    const stop = Number(this.stopThreshold.readValue().value.value) || 0;
+    if (start < stop) {
+      return `Station.Config.StartCondition.Threshold = ${start} < StopCondition.Threshold = ${stop} !`;
+    }
+    return '';
+  }
+
+  /** Message d'erreur de configuration dans Context.StringInfo1 (vidé si la configuration passe). */
+  private writeConfigError(message: string): void {
+    this.stringInfo1?.setValueFromSource(
+      new Variant({ dataType: DataType.String, value: message }),
+      StatusCodes.Good,
+      new Date()
+    );
   }
 
   /**
@@ -783,6 +834,21 @@ export class AddressSpaceBuilder {
       userAccessLevel: AccessLevelFlag.CurrentRead,
     });
 
+    // Station/ExternalTimeReference (NodeSet v1.9, rôle « Référence de temps » côté WinCC OA) :
+    // modèle étendu seulement, absent du firmware V19
+    if (this.options.extendedConfig) {
+      this.namespace.addVariable({
+        nodeId: this.generateNodeId('Station.ExternalTimeReference'),
+        componentOf: stationObject,
+        browseName: 'ExternalTimeReference',
+        displayName: 'ExternalTimeReference',
+        dataType: DataType.DateTime,
+        value: { dataType: DataType.DateTime, value: null },
+        accessLevel: AccessLevelFlag.CurrentRead | AccessLevelFlag.CurrentWrite,
+        userAccessLevel: AccessLevelFlag.CurrentRead | AccessLevelFlag.CurrentWrite,
+      });
+    }
+
     // Bind Heartbeat -> HeartbeatAck copy mechanism
     heartbeatVar.on('value_changed', (dataValue) => {
       if (!this.heartbeatSimulationEnabled) return;
@@ -904,7 +970,13 @@ export class AddressSpaceBuilder {
       this.stateMachine.dispatch({ type: 'CONFIGURE' });
       // Simulate configuration (auto-complete after 1 second)
       setTimeout(() => {
-        this.stateMachine.dispatch({ type: 'CONFIGURATION_DONE' });
+        const error = this.checkConfiguration();
+        this.writeConfigError(error);
+        if (error) {
+          this.stateMachine.dispatch({ type: 'CONFIGURATION_ERROR', error });
+        } else {
+          this.stateMachine.dispatch({ type: 'CONFIGURATION_DONE' });
+        }
       }, 1000);
     });
 
@@ -987,6 +1059,18 @@ export class AddressSpaceBuilder {
       accessLevel: AccessLevelFlag.CurrentRead | AccessLevelFlag.CurrentWrite,
       userAccessLevel: AccessLevelFlag.CurrentRead | AccessLevelFlag.CurrentWrite,
     });
+
+    // Modèle étendu (--extended-config) : Threshold, Hysteresis et TimeDelay des conditions,
+    // décrits par le modèle v1.8 / NodeSet v1.9 mais absents du firmware V19 réel (seuls Type et
+    // ParameterIndex y existent). Sans l'option, leur écriture est refusée comme sur l'équipement.
+    if (this.options.extendedConfig) {
+      this.startThreshold = this.addConditionDouble(startCondition, 'Station.Config.StartCondition', 'Threshold');
+      this.addConditionDouble(startCondition, 'Station.Config.StartCondition', 'Hysteresis');
+      this.addConditionDouble(startCondition, 'Station.Config.StartCondition', 'TimeDelay');
+      this.stopThreshold = this.addConditionDouble(stopCondition, 'Station.Config.StopCondition', 'Threshold');
+      this.addConditionDouble(stopCondition, 'Station.Config.StopCondition', 'Hysteresis');
+      this.addConditionDouble(stopCondition, 'Station.Config.StopCondition', 'TimeDelay');
+    }
 
     // Create Metrics sub-object
     const metricsObject = this.namespace.addObject({
@@ -1108,8 +1192,8 @@ export class AddressSpaceBuilder {
       value: { dataType: DataType.Double, value: 0.0 },
     });
 
-    // Context/StringInfo1 - no simulation
-    this.namespace.addVariable({
+    // Context/StringInfo1 - message d'erreur de configuration (rôle « configError » côté WinCC OA)
+    this.stringInfo1 = this.namespace.addVariable({
       nodeId: this.generateNodeId('Station.Context.StringInfo1'),
       componentOf: contextObject,
       browseName: 'StringInfo1',

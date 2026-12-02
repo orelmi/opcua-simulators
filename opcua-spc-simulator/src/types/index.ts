@@ -184,6 +184,11 @@ export interface CLIOptions {
   configFile?: string;
   /** Path to NodeSet XML file for EngValue-only simulation mode */
   nodesetFile?: string;
+  /**
+   * Modèle étendu : ajoute Start/StopCondition.Threshold, Hysteresis, TimeDelay et
+   * Station.ExternalTimeReference, absents du firmware V19 réel (défaut : false, fidèle à l'équipement)
+   */
+  extendedConfig?: boolean;
 }
 
 export enum AcquisitionStatus {

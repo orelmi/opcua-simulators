@@ -19,6 +19,7 @@ import { StationStateMachine } from '../simulation/station-state-machine';
 import { DashboardServer } from '../dashboard/dashboard-server';
 import { CLIOptions, ParameterConfig, ParametersConfigFile, AcquisitionStatus } from '../types';
 import { parseNodeSetXml, NodeSetParseResult } from '../nodeset/nodeset-parser';
+import { WriteJournal } from './write-journal';
 import path from 'path';
 import fs from 'fs';
 
@@ -57,6 +58,8 @@ export class CCSimulatorServer {
   private connectionBlockingIntervalId: NodeJS.Timeout | null = null;
   private nodesetMode: boolean = false;
   private nodesetParseResult: NodeSetParseResult | null = null;
+  /** Écritures OPC UA reçues (configuration, contexte, commandes envoyées au datalogger) */
+  private writeJournal = new WriteJournal();
 
   constructor(options: CLIOptions) {
     this.options = options;
@@ -328,6 +331,10 @@ export class CCSimulatorServer {
       this.addressSpaceBuilder.build(this.parameterConfigs);
     }
 
+    // Journal des écritures reçues : branché avant le démarrage pour ne rien manquer
+    this.writeJournal.attach(this.server);
+    if (!this.nodesetMode) this.writeJournal.setStateReader(() => this.stateMachine.getStatus());
+
     // Start server
     await this.server.start();
 
@@ -364,6 +371,8 @@ export class CCSimulatorServer {
         opcuaServer: this,
         store: this.historyStore,
         nodesetMode: this.nodesetMode,
+        writeJournal: this.writeJournal,
+        extendedConfig: !!this.options.extendedConfig,
       });
       await this.dashboard.start();
     }
@@ -386,6 +395,9 @@ export class CCSimulatorServer {
       console.log(`SPC sample frequency: ${this.options.spcFrequency}ms (SampleValue/SampleIndex)`);
     }
     console.log(`Scenario: ${this.options.scenario}`);
+    if (!this.nodesetMode) {
+      console.log(`Modèle : ${this.options.extendedConfig ? 'étendu (--extended-config)' : 'fidèle au firmware V19'}`);
+    }
     console.log(`Internal tick rate: ${this.options.sampleRate}ms`);
     console.log(`EngValue frequency: ${this.options.engFrequency}ms`);
     if (this.options.configFile) {

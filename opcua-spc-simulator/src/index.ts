@@ -67,6 +67,7 @@ program
   .option('-w, --dashboard-port <port>', 'Web dashboard port (0 to disable)', '3000')
   .option('-c, --config <path>', 'Path to parameters configuration file (JSON)')
   .option('--nodeset <path>', 'Path to NodeSet XML file for EngValue-only simulation (no station/SPC model)')
+  .option('--extended-config', 'Modèle étendu : Start/StopCondition.Threshold, Hysteresis, TimeDelay et Station.ExternalTimeReference (absents du firmware V19)', false)
   .action(async (options) => {
     // Handle list scenarios
     if (options.listScenarios) {
@@ -101,6 +102,7 @@ program
       dashboardPort: parseInt(options.dashboardPort, 10),
       configFile: options.config,
       nodesetFile: options.nodeset,
+      extendedConfig: !!options.extendedConfig,
     };
 
     // Validate parameter count (only relevant in normal mode)

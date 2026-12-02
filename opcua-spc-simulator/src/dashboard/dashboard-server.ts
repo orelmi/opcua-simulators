@@ -12,6 +12,7 @@ import { StationStateMachine } from '../simulation/station-state-machine';
 import { listScenarios } from '../simulation/scenarios';
 import { AcquisitionStatus, ScenarioParamDef, ScenarioParams } from '../types';
 import { NON_GOOD_QUALITY_KEYS, isValidQualityKey } from '../opcua/quality-codes';
+import type { WriteJournal, WriteJournalSummary } from '../opcua/write-journal';
 
 export interface OpcuaClientInfo {
   sessionName: string;
@@ -48,6 +49,10 @@ export interface DashboardOptions {
   opcuaServer?: OpcuaClientsAccessor;
   store?: PersistenceStore;
   nodesetMode?: boolean;
+  /** Journal des écritures OPC UA reçues (données envoyées au datalogger) */
+  writeJournal?: WriteJournal;
+  /** Modèle étendu (--extended-config) */
+  extendedConfig?: boolean;
 }
 
 interface DashboardState {
@@ -96,6 +101,8 @@ interface DashboardState {
   connectionBlocked: boolean;
   nodesetMode: boolean;
   qualityOptions: string[];
+  writes: WriteJournalSummary | null;
+  extendedConfig: boolean;
 }
 
 export class DashboardServer {
@@ -184,7 +191,9 @@ export class DashboardServer {
       opcuaClients,
       connectionBlocked,
       nodesetMode: !!this.options.nodesetMode,
+      extendedConfig: !!this.options.extendedConfig,
       qualityOptions: NON_GOOD_QUALITY_KEYS,
+      writes: this.options.writeJournal?.getSummary() ?? null,
     };
   }
 
@@ -480,6 +489,28 @@ export class DashboardServer {
       } catch (error) {
         res.status(500).json({ error: `Failed to purge history: ${error}` });
       }
+    });
+
+    // API: écritures OPC UA reçues (données envoyées au datalogger par le superviseur)
+    this.app.get('/api/datalogger-writes', (_req: Request, res: Response) => {
+      if (!this.options.writeJournal) return res.status(400).json({ error: 'Journal des écritures indisponible' });
+      res.json(this.options.writeJournal.getSummary());
+    });
+
+    // Détail d'un paramètre (index ≥ 1) ou de la machine (`machine` ou 0 : nœuds Station.* du NodeSet)
+    this.app.get('/api/datalogger-writes/:scope', (req: Request, res: Response) => {
+      if (!this.options.writeJournal) return res.status(400).json({ error: 'Journal des écritures indisponible' });
+      const scope = String(req.params.scope);
+      const index = scope === 'machine' ? 0 : Number(scope);
+      if (!Number.isInteger(index) || index < 0) return res.status(400).json({ error: `Périmètre invalide : ${scope}` });
+      res.json(this.options.writeJournal.getDetail(index));
+    });
+
+    this.app.post('/api/datalogger-writes/clear', (_req: Request, res: Response) => {
+      if (!this.options.writeJournal) return res.status(400).json({ error: 'Journal des écritures indisponible' });
+      this.options.writeJournal.clear();
+      this.broadcastState();
+      res.json({ success: true });
     });
 
     // API: Send station command
@@ -1199,6 +1230,73 @@ export class DashboardServer {
       position: relative;
       height: 400px;
     }
+    /* Données reçues du superviseur (écritures OPC UA) */
+    .dlw-btn {
+      padding: 1px 7px;
+      margin-left: auto;
+      margin-right: 8px;
+      font-size: 0.7rem;
+      font-weight: 700;
+      border-radius: 10px;
+      border: 1px solid #444;
+      background: #16213e;
+      color: #666;
+      cursor: pointer;
+      line-height: 1.5;
+    }
+    .writes-table td.writes-group { color: #4ecca3; font-weight: 700; padding-top: 8px; border-bottom: 1px solid #333; }
+    .dlw-btn:hover { transform: none; filter: brightness(1.3); }
+    .dlw-none { color: #666; border-color: #444; }
+    .dlw-warn { color: #f39c12; border-color: #f39c12; }
+    .dlw-ok { color: #4ecca3; border-color: #4ecca3; }
+    .dlw-error { color: #fff; border-color: #e74c3c; background: #e74c3c; }
+    .writes-content {
+      max-width: 1100px;
+      overflow-y: auto;
+    }
+    .writes-info {
+      font-size: 0.8rem;
+      color: #888;
+      margin-bottom: 10px;
+      line-height: 1.6;
+    }
+    .writes-section {
+      margin: 14px 0 6px;
+      font-size: 0.85rem;
+      color: #4ecca3;
+      font-weight: 600;
+    }
+    .writes-table {
+      width: 100%;
+      border-collapse: collapse;
+      font-size: 0.78rem;
+    }
+    .writes-table th {
+      text-align: left;
+      color: #666;
+      font-weight: 500;
+      padding: 4px 6px;
+      border-bottom: 1px solid #333;
+      white-space: nowrap;
+    }
+    .writes-table td {
+      padding: 4px 6px;
+      border-bottom: 1px solid #222;
+      color: #ccc;
+      vertical-align: top;
+      word-break: break-all;
+    }
+    .writes-table td.mono { font-family: Consolas, monospace; }
+    .writes-table td.nowrap { white-space: nowrap; word-break: normal; width: 1%; }
+    .writes-table tr.refused td { color: #e74c3c; }
+    .writes-empty { color: #666; font-size: 0.8rem; padding: 6px; }
+    .wst { padding: 1px 6px; border-radius: 3px; font-size: 0.72rem; white-space: nowrap; }
+    .wst-ok { background: rgba(78, 204, 163, 0.15); color: #4ecca3; }
+    .wst-refused { background: #e74c3c; color: #fff; }
+    .wst-optional { background: #222; color: #777; }
+    .wst-stale { background: rgba(243, 156, 18, 0.2); color: #f39c12; }
+    .wst-missing { background: rgba(243, 156, 18, 0.2); color: #f39c12; }
+    .writes-history { max-height: 300px; overflow-y: auto; }
     .chart-info {
       display: flex;
       justify-content: space-between;
@@ -1225,14 +1323,19 @@ export class DashboardServer {
   <div class="container">
     <header>
       <h1><span class="ws-status ws-disconnected" id="wsStatus"></span><span id="dashTitle">OPC UA SPC Simulator</span></h1>
-      <span class="uptime" id="uptime">Uptime: --</span>
+      <span style="display: flex; align-items: center; gap: 12px;">
+        <span class="uptime" id="uptime">Uptime: --</span>
+      </span>
     </header>
 
     <div class="grid">
-      <!-- Left sidebar: Station controls -->
+      <!-- Left sidebar: Machine controls -->
       <div class="sidebar">
         <div class="panel" id="panelStation">
-          <h2>Station State</h2>
+          <h2 style="display: flex; align-items: center; gap: 10px;">Machine
+            <button class="dlw-btn dlw-none" id="pdw-0" onclick="openWritesModal(0)" style="margin: 0 0 0 auto;"
+              title="Données reçues du superviseur pour la machine (Station.* et Station.Context.*)">DL</button>
+          </h2>
           <div class="info-row">
             <span class="info-label">Status</span>
             <span class="status-badge status-0" id="statusBadge">--</span>
@@ -1440,6 +1543,21 @@ export class DashboardServer {
           <div class="chart-stat-label">Avg</div>
           <div class="chart-stat-value" id="chartAvg">--</div>
         </div>
+      </div>
+    </div>
+  </div>
+
+  <!-- Données reçues du superviseur (écritures OPC UA), par paramètre -->
+  <div id="writesModal" class="modal">
+    <div class="modal-content writes-content">
+      <div class="modal-header">
+        <h3 class="modal-title" id="writesTitle">Données reçues</h3>
+        <button class="modal-close" onclick="closeWritesModal()">&times;</button>
+      </div>
+      <div id="writesBody"></div>
+      <div style="display: flex; gap: 10px; margin-top: 14px;">
+        <button onclick="clearWritesJournal()" style="background: #555;">Vider le journal</button>
+        <button onclick="closeWritesModal()" style="margin-left: auto;">Fermer</button>
       </div>
     </div>
   </div>
@@ -1876,6 +1994,7 @@ export class DashboardServer {
             <div class="param-card" id="pcard-\${p.index}">
               <div class="param-header">
                 <span class="param-name">\${p.name}</span>
+                \${writesBadgeHtml(p, data.writes)}
                 <span class="param-index">#\${p.index}</span>
               </div>
               <div class="param-values" style="grid-template-columns: 1fr;">
@@ -1910,6 +2029,7 @@ export class DashboardServer {
           <div class="param-card \${p.enabled ? '' : 'disabled'}" id="pcard-\${p.index}">
             <div class="param-header">
               <span class="param-name">\${p.name}</span>
+              \${writesBadgeHtml(p, data.writes)}
               <span class="param-index">P\${String(p.index).padStart(2, '0')}</span>
             </div>
             <div class="param-values">
@@ -1986,6 +2106,10 @@ export class DashboardServer {
           if (es) es.setAttribute('d', renderSparkline(p.index, 'eng'));
         });
       }
+
+      // Données reçues du superviseur : pictogrammes des cartes et popup ouverte
+      updateWritesBadges(data);
+      refreshWritesModal(data.writes);
 
       // Update chart if open
       if (currentChartParam !== null) {
@@ -2407,6 +2531,292 @@ async function resetPersistence() {
       }
     }
 
+    // ================= Données reçues du superviseur (écritures OPC UA) =================
+    let writesParam = null;        // index du paramètre affiché dans la popup (null : fermée)
+    let writesVersion = -1;        // version du journal affichée
+    let writesLoading = false;
+    let lastDashboardData = null;
+
+    const WRITES_HEALTH_TITLE = {
+      none: 'Aucune donnée reçue du superviseur',
+      ok: 'Données reçues du superviseur : complètes',
+      warn: 'Données reçues du superviseur : un nœud manque ou n’a pas été renvoyé au dernier Configure',
+      error: 'Données reçues du superviseur : au moins une écriture refusée par le simulateur'
+    };
+    // Libellés de CCAcquisitionStatusEnum, comme dans WinCC OA
+    const ACQ_STATE_LABEL = {
+      0: 'Non configurée', 1: 'Prête', 2: 'Acquisition en cours', 3: 'Acquisition arrêtée',
+      8: 'Configuration en cours', 9: 'Erreur de configuration'
+    };
+    function acqStateLabel(s) {
+      if (s === null || s === undefined) return '—';
+      return (ACQ_STATE_LABEL[s] || 'État') + ' (' + s + ')';
+    }
+    const NODE_STATE_LABEL = {
+      ok: 'Reçu',
+      refused: 'Refusé',
+      stale: 'Non renvoyé au dernier Configure',
+      missing: 'Jamais reçu'
+    };
+
+    function esc(v) {
+      return String(v).replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+    }
+
+    function fmtWriteValue(v) {
+      if (v === null || v === undefined) return '—';
+      if (typeof v === 'string') return JSON.stringify(v);
+      if (typeof v === 'object') return JSON.stringify(v);
+      return String(v);
+    }
+
+    function fmtWriteTime(iso) {
+      if (!iso) return '—';
+      const d = new Date(iso);
+      return d.toLocaleTimeString('fr-FR') + '.' + String(d.getMilliseconds()).padStart(3, '0');
+    }
+
+    function fmtWriteDateTime(iso) {
+      if (!iso) return '—';
+      const d = new Date(iso);
+      return d.toLocaleDateString('fr-FR') + ' ' + fmtWriteTime(iso);
+    }
+
+    function writesSummaryOf(writes, index) {
+      const empty = { count: 0, refused: 0, lastAt: null, health: 'none' };
+      if (!writes) return empty;
+      if (index === 0) return writes.machine || empty;
+      return (writes.params && writes.params[index]) || empty;
+    }
+
+    function writesBadgeHtml(p, writes) {
+      if (!writes) return '';
+      const s = writesSummaryOf(writes, p.index);
+      return '<button class="dlw-btn dlw-' + s.health + '" id="pdw-' + p.index + '"'
+        + ' onclick="openWritesModal(' + p.index + ')" title="' + esc(WRITES_HEALTH_TITLE[s.health]) + '">DL'
+        + (s.refused ? ' ' + s.refused : '') + '</button>';
+    }
+
+    function updateWritesBadges(data) {
+      lastDashboardData = data;
+      if (!data.writes) return;
+      data.parameters.forEach(p => {
+        const b = document.getElementById('pdw-' + p.index);
+        if (!b) return;
+        const s = writesSummaryOf(data.writes, p.index);
+        const cls = 'dlw-btn dlw-' + s.health;
+        if (b.className !== cls) b.className = cls;
+        b.title = WRITES_HEALTH_TITLE[s.health];
+        b.textContent = 'DL' + (s.refused ? ' ' + s.refused : '');
+      });
+      const m = document.getElementById('pdw-0');
+      if (m) {
+        const s = writesSummaryOf(data.writes, 0);
+        const cls = 'dlw-btn dlw-' + s.health;
+        if (m.className !== cls) m.className = cls;
+        m.title = WRITES_HEALTH_TITLE[s.health] + ' (machine : Station.* et Station.Context.*)';
+        m.textContent = 'DL' + (s.refused ? ' ' + s.refused : '');
+      }
+    }
+
+    function openWritesModal(index) {
+      writesParam = index;
+      writesVersion = -1;
+      const p = lastDashboardData && lastDashboardData.parameters.find(x => x.index === index);
+      document.getElementById('writesTitle').textContent = index === 0
+        ? 'Machine · Données reçues du superviseur'
+        : 'P' + String(index).padStart(2, '0') + (p ? ' — ' + p.name : '') + ' · Données reçues du superviseur';
+      document.getElementById('writesBody').innerHTML = '<div class="writes-empty">Chargement…</div>';
+      document.getElementById('writesModal').classList.add('show');
+      loadWritesDetail();
+    }
+
+    function closeWritesModal() {
+      writesParam = null;
+      document.getElementById('writesModal').classList.remove('show');
+    }
+
+    let writesRenderedAt = 0;
+    function refreshWritesModal(writes) {
+      if (writesParam === null || !writes) return;
+      // Machine : rafraîchie aussi sans nouvelle écriture, pour que l'âge du signe de vie avance
+      const stale = writesParam === 0 && Date.now() - writesRenderedAt > 2000;
+      if (writes.version === writesVersion && !stale) return;
+      loadWritesDetail();
+    }
+
+    async function loadWritesDetail() {
+      if (writesParam === null || writesLoading) return;
+      writesLoading = true;
+      const index = writesParam;
+      try {
+        const res = await fetch('/api/datalogger-writes/' + (index === 0 ? 'machine' : index));
+        const detail = await res.json();
+        if (!res.ok) throw new Error(detail.error || res.statusText);
+        if (writesParam !== index) return;
+        writesVersion = detail.version;
+        renderWritesDetail(detail);
+      } catch (error) {
+        document.getElementById('writesBody').innerHTML =
+          '<div class="writes-empty" style="color: #e74c3c;">Lecture du journal impossible : ' + esc(error.message) + '</div>';
+      } finally {
+        writesLoading = false;
+      }
+    }
+
+    function statusBadge(rec) {
+      return rec.ok
+        ? '<span class="wst wst-ok">' + esc(rec.status) + '</span>'
+        : '<span class="wst wst-refused">' + esc(rec.status) + '</span>';
+    }
+
+    /** Groupe d'un nœud machine, par préfixe : Context (Station.Context.*) ou Station (le reste). */
+    function machineGroupOf(path) {
+      if (/(^|[.])Context[.]/.test(path)) return 'Context — contexte de production (Station.Context.*)';
+      return 'Station — configuration, commandes, temps (Station.*)';
+    }
+
+    function renderWritesDetail(d) {
+      const w = lastDashboardData && lastDashboardData.writes;
+      const isMachine = writesParam === 0;
+      const p = !isMachine && lastDashboardData && lastDashboardData.parameters.find(x => x.index === writesParam);
+      let html = '<div class="writes-info">';
+      html += 'Dernier Configure reçu : <b>' + fmtWriteDateTime(d.configureAt) + '</b>';
+      html += ' · précédent : ' + fmtWriteDateTime(d.prevConfigureAt);
+      if (w && w.heartbeat) {
+        html += '<br>Signe de vie : ' + w.heartbeat.count + ' écriture(s), dernière à ' + fmtWriteTime(w.heartbeat.lastAt)
+          + ' (valeur ' + esc(fmtWriteValue(w.heartbeat.lastValue)) + ')';
+        if (isMachine && w.heartbeat.lastAt) {
+          const age = Math.round((Date.now() - new Date(w.heartbeat.lastAt).getTime()) / 1000);
+          html += age > 15
+            ? ' <span class="wst wst-refused">rien depuis ' + age + ' s</span>'
+            : ' <span class="wst wst-ok">actif</span>';
+        }
+      }
+      if (isMachine && lastDashboardData) {
+        html += '<br>État d’acquisition actuel : <b>' + esc(acqStateLabel(lastDashboardData.stationState.status)) + '</b>';
+        html += '<br>Modèle : ' + (lastDashboardData.extendedConfig
+          ? '<b>étendu</b> (--extended-config : Threshold, Hysteresis, TimeDelay et ExternalTimeReference présents, absents du firmware V19)'
+          : 'fidèle au firmware V19 (conditions limitées à Type et ParameterIndex ; --extended-config pour ajouter les autres nœuds)');
+      }
+      html += '<br>' + d.summary.count + ' écriture(s) reçue(s) pour ' + (isMachine ? 'la machine' : 'ce paramètre')
+        + ' (hors signe de vie), dont ' + d.summary.refused + ' refusée(s).';
+      html += '</div>';
+
+      if (p) {
+        html += '<div class="writes-info" style="margin-top: 6px;">Tolérances propres au simulateur (affichées sur la carte, non modifiées par les écritures) : LSL '
+          + formatNumber(p.lsl) + ' · USL ' + formatNumber(p.usl) + ' ' + esc(p.unit) + '</div>';
+      }
+
+      // Machine : commandes reçues et leur effet sur la machine d'état
+      const isCommand = (path) => /(^|[.])Command[.][A-Za-z]+$/.test(path);
+      if (isMachine) {
+        const cmds = d.history.filter(h => isCommand(h.path));
+        html += '<div class="writes-section">Commandes reçues (' + cmds.length + ')</div>';
+        if (cmds.length === 0) {
+          html += '<div class="writes-empty">Aucune commande reçue.</div>';
+        } else {
+          html += '<div class="writes-history" style="max-height: 220px;"><table class="writes-table"><tr><th>Heure</th><th>Commande</th><th>Valeur</th><th>Statut</th><th>État avant</th><th>État juste après</th><th>Effet</th></tr>';
+          cmds.forEach(h => {
+            const name = h.path.split('.').pop();
+            let effect = '';
+            if (h.ok && h.value === true && h.stateBefore !== undefined && h.stateBefore !== null) {
+              effect = h.stateBefore === h.stateAfter
+                ? '<span class="wst wst-stale">Sans effet (transition refusée)</span>'
+                : '<span class="wst wst-ok">Transition</span>';
+            }
+            html += '<tr' + (h.ok ? '' : ' class="refused"') + '>'
+              + '<td class="nowrap">' + fmtWriteTime(h.at) + '</td>'
+              + '<td class="mono">' + esc(name) + '</td>'
+              + '<td class="mono">' + esc(fmtWriteValue(h.value)) + '</td>'
+              + '<td>' + statusBadge(h) + '</td>'
+              + '<td>' + esc(acqStateLabel(h.stateBefore)) + '</td>'
+              + '<td>' + esc(acqStateLabel(h.stateAfter)) + '</td>'
+              + '<td>' + effect + '</td>'
+              + '</tr>';
+          });
+          html += '</table></div>';
+        }
+      }
+
+      // Nœuds : ceux qu'un superviseur écrit avant « Configurer », reçus ou non, puis les autres
+      // nœuds reçus (hors commandes pour la machine, listées à part)
+      const knownPaths = new Set(d.nodes.map(n => n.path));
+      const others = d.latest.filter(l => !knownPaths.has(l.path) && !(isMachine && isCommand(l.path)));
+      const rows = d.nodes.map(n => ({ path: n.path, label: n.label, optional: n.optional, state: n.state, l: n.latest }))
+        .concat(others.map(l => ({ path: l.path, label: '', optional: true, state: l.ok ? 'ok' : 'refused', l: l })));
+      if (isMachine) rows.sort((a, b) => machineGroupOf(b.path).localeCompare(machineGroupOf(a.path))); // Station avant Context, ordre conservé
+      const received = rows.filter(r => r.l).length;
+      html += '<div class="writes-section">Nœuds (' + received + ' reçu(s) sur ' + rows.length + ')</div>';
+      html += '<table class="writes-table"><tr><th>Donnée</th><th>Nœud</th><th>Valeur reçue</th><th>Valeur du nœud</th><th>Écritures</th><th>Dernière</th><th>État</th></tr>';
+      let group = '';
+      rows.forEach(r => {
+        const l = r.l;
+        if (isMachine && machineGroupOf(r.path) !== group) {
+          group = machineGroupOf(r.path);
+          html += '<tr><td colspan="7" class="writes-group">' + esc(group) + '</td></tr>';
+        }
+        let stateCls = 'wst-' + r.state;
+        let stateTxt = NODE_STATE_LABEL[r.state];
+        if (r.state === 'refused' && l) stateTxt += ' (' + l.status + ')';
+        if (r.optional && r.state === 'missing') { stateCls = 'wst-optional'; stateTxt = 'Non envoyé (facultatif)'; }
+        html += '<tr' + (r.state === 'refused' ? ' class="refused"' : '') + '>'
+          + '<td>' + esc(r.label) + '</td>'
+          + '<td class="mono">' + esc(r.path) + '</td>'
+          + '<td class="mono">' + (l ? esc(fmtWriteValue(l.value)) + ' <span style="color:#666">' + esc(l.dataType) + '</span>' : '—') + '</td>'
+          + '<td class="mono">' + (l ? esc(fmtWriteValue(l.currentValue)) : '—') + '</td>'
+          + '<td>' + (l ? l.count : '—') + '</td>'
+          + '<td class="nowrap">' + (l ? fmtWriteTime(l.at) : '—') + '</td>'
+          + '<td><span class="wst ' + stateCls + '">' + esc(stateTxt) + '</span></td>'
+          + '</tr>';
+      });
+      html += '</table>';
+
+      // 3. Historique, le plus récent en tête
+      html += '<div class="writes-section">Historique (' + d.history.length + ' dernière(s) écriture(s))</div>';
+      if (d.history.length === 0) {
+        html += '<div class="writes-empty">Aucune écriture reçue pour ' + (isMachine ? 'la machine' : 'ce paramètre') + '.</div>';
+      } else {
+        html += '<div class="writes-history"><table class="writes-table"><tr><th>Heure</th><th>Nœud</th><th>Valeur</th><th>Type</th><th>Statut</th><th>Client</th></tr>';
+        d.history.forEach(h => {
+          html += '<tr' + (h.ok ? '' : ' class="refused"') + '>'
+            + '<td class="nowrap">' + fmtWriteTime(h.at) + '</td>'
+            + '<td class="mono">' + esc(h.path) + (h.attribute !== 'Value' ? ' [' + esc(h.attribute) + ']' : '') + '</td>'
+            + '<td class="mono">' + esc(fmtWriteValue(h.value)) + '</td>'
+            + '<td class="nowrap">' + esc(h.dataType) + '</td>'
+            + '<td>' + statusBadge(h) + '</td>'
+            + '<td style="color:#888">' + esc(h.client) + '</td>'
+            + '</tr>';
+        });
+        html += '</table></div>';
+      }
+
+      // Garder la position de défilement des listes et de la popup entre deux rafraîchissements
+      const body = document.getElementById('writesBody');
+      const scrolls = Array.from(body.querySelectorAll('.writes-history')).map(el => el.scrollTop);
+      const content = body.closest('.modal-content');
+      const contentScroll = content ? content.scrollTop : 0;
+      body.innerHTML = html;
+      body.querySelectorAll('.writes-history').forEach((el, i) => { if (scrolls[i]) el.scrollTop = scrolls[i]; });
+      if (content) content.scrollTop = contentScroll;
+      writesRenderedAt = Date.now();
+    }
+
+    async function clearWritesJournal() {
+      if (!confirm('Vider le journal des données reçues (tous les paramètres et la machine) ?')) return;
+      try {
+        await fetch('/api/datalogger-writes/clear', { method: 'POST' });
+        writesVersion = -1;
+        loadWritesDetail();
+      } catch (error) {
+        alert('Erreur : ' + error.message);
+      }
+    }
+
+    document.getElementById('writesModal').addEventListener('click', (e) => {
+      if (e.target.id === 'writesModal') closeWritesModal();
+    });
+
     // Close modal on background click
     document.getElementById('chartModal').addEventListener('click', (e) => {
       if (e.target.id === 'chartModal') closeChartModal();
@@ -2414,7 +2824,7 @@ async function resetPersistence() {
 
     // Close modal on Escape key
     document.addEventListener('keydown', (e) => {
-      if (e.key === 'Escape') closeChartModal();
+      if (e.key === 'Escape') { closeChartModal(); closeWritesModal(); }
     });
 
     // Draggable modal

@@ -81,6 +81,7 @@ Le serveur démarre sur `opc.tcp://localhost:4840` et le dashboard sur `http://l
 | `-n, --namespace-index <index>` | Index du namespace | 2 |
 | `--node-id-format <format>` | Format des NodeId: "string" ou "numeric" | string |
 | `--list-scenarios` | Lister les scénarios disponibles | - |
+| `--extended-config` | Modèle étendu : ajoute `Start/StopCondition.Threshold`, `Hysteresis`, `TimeDelay` et `Station.ExternalTimeReference`, absents du firmware V19 réel, et contrôle au Configure la règle `StartCondition.Threshold ≥ StopCondition.Threshold` (sinon `ConfigurationError` avec le message dans `Context.StringInfo1`). Sans l'option, l'écriture de ces nœuds est refusée (`BadNodeIdUnknown`), comme sur l'équipement. En NodeId numérique, ces nœuds prennent la plage 9000+ sans décaler les autres | désactivé |
 
 ---
 
@@ -88,8 +89,28 @@ Le serveur démarre sur `opc.tcp://localhost:4840` et le dashboard sur `http://l
 
 Le dashboard web temps réel est accessible sur `http://localhost:3000` et offre :
 
+### Données reçues du superviseur (pastilles « DL »)
+Le simulateur enregistre toutes les écritures OPC UA reçues, y compris celles qu'il refuse (nœud
+inexistant, type incorrect), avec la valeur, le statut et le client à l'origine. Le journal est en
+mémoire et se vide au redémarrage.
+- **Pastille « DL » sur chaque carte de paramètre**, et **à côté du titre du panneau « Machine »** : grisée
+  si rien n'a été reçu, verte si c'est complet, orange s'il manque un nœud ou s'il n'a pas été renvoyé
+  au dernier Configure, rouge si une écriture a été refusée.
+- **Popup** (clic sur la pastille) : la liste des nœuds de configuration et de contexte qu'un superviseur
+  écrit avant « Configurer », affichés même quand rien n'est arrivé (« Jamais reçu », ou « Non envoyé
+  (facultatif) » pour ceux qui ne sont envoyés que dans certains cas), suivis des autres nœuds reçus :
+  dernière valeur reçue, valeur du nœud, nombre d'écritures, heure, état. Puis l'historique. Pour la machine, les nœuds sont groupés par préfixe :
+  `Station.*` (conditions de déclenchement, référence de temps) et `Station.Context.*` (OF, opération,
+  gamme, procédé…) ; s'y ajoutent le signe de vie et les
+  commandes reçues avec l'état d'acquisition avant et juste après chacune : une commande acceptée en
+  OPC UA mais refusée par la machine d'état y apparaît « Sans effet ».
+- La référence de temps (`Station.ExternalTimeReference`) n'apparaît qu'en dernière valeur, pas dans
+  l'historique, pour ne pas en chasser les commandes. Elle n'existe qu'avec `--extended-config`.
+- API : `GET /api/datalogger-writes` (synthèse), `GET /api/datalogger-writes/<n>` (paramètre),
+  `GET /api/datalogger-writes/machine`, `POST /api/datalogger-writes/clear`.
+
 ### Colonne gauche - Contrôles
-- **État de la station** : Affiche l'état actuel avec boutons Configure, Start, Stop, Reset
+- **Machine** : Affiche l'état actuel avec boutons Configure, Start, Stop, Reset
 - **Fréquences de mise à jour** : Sliders pour ajuster les fréquences SPC et EngValue
 - **Clients OPC UA** : Liste des clients connectés avec bouton "Disconnect All" pour simuler une perte de communication
 
