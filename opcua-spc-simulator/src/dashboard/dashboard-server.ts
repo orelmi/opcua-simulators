@@ -1250,6 +1250,34 @@ export class DashboardServer {
     .dlw-warn { color: #f39c12; border-color: #f39c12; }
     .dlw-ok { color: #4ecca3; border-color: #4ecca3; }
     .dlw-error { color: #fff; border-color: #e74c3c; background: #e74c3c; }
+    .writes-help-btn {
+      margin-left: auto;
+      margin-right: 10px;
+      width: 24px;
+      height: 24px;
+      padding: 0;
+      border-radius: 50%;
+      border: 1px solid #4ecca3;
+      background: none;
+      color: #4ecca3;
+      font-weight: 700;
+      font-size: 0.85rem;
+      line-height: 1;
+      cursor: pointer;
+    }
+    .writes-help-btn:hover, .writes-help-btn.active { background: #4ecca3; color: #16213e; transform: none; }
+    .writes-help {
+      font-size: 0.8rem;
+      color: #ccc;
+      line-height: 1.6;
+      background: #0f1a30;
+      border: 1px solid #2a3a5a;
+      border-radius: 6px;
+      padding: 8px 12px;
+      margin-bottom: 10px;
+    }
+    .writes-help ul { margin: 4px 0 0; padding-left: 18px; }
+    .writes-help code { color: #4ecca3; }
     .writes-content {
       max-width: 1100px;
       overflow-y: auto;
@@ -1552,7 +1580,18 @@ export class DashboardServer {
     <div class="modal-content writes-content">
       <div class="modal-header">
         <h3 class="modal-title" id="writesTitle">Données reçues</h3>
+        <button class="writes-help-btn" onclick="toggleWritesHelp()" title="Aide : lecture de cette fenêtre">?</button>
         <button class="modal-close" onclick="closeWritesModal()">&times;</button>
+      </div>
+      <div id="writesHelp" class="writes-help" hidden>
+        <b>Ce que montre cette fenêtre</b> : les écritures OPC UA reçues du superviseur (datalogger_manager) pour ce paramètre ou pour la machine.
+        <ul>
+          <li><b>Nœud</b> : variable OPC UA inscriptible. Liste lue dans le NodeSet passé par <code>--expected-nodes</code> (AccessLevel), sinon liste intégrée au simulateur.</li>
+          <li><b>Donnée</b> : libellé de la donnée de gamme que le superviseur écrit dans ce nœud, avec sa clé entre parenthèses. Vide : rien côté superviseur n’alimente ce nœud, il reste « Non reçu ».</li>
+          <li><b>Valeur reçue</b> : dernière valeur écrite et son type ; <b>Valeur du nœud</b> : valeur actuelle dans le simulateur.</li>
+          <li><b>État</b> : <span class="wst wst-ok">Reçu</span> écrit ; « Non reçu » jamais écrit (neutre) ; « Non renvoyé au dernier Configure » écrit avant, absent du dernier envoi ; <span class="wst wst-refused">Refusé</span> écriture rejetée par le simulateur.</li>
+          <li><b>Badge DL</b> : vert sans anomalie, orange un nœud non renvoyé, rouge au moins un refus, gris rien reçu.</li>
+        </ul>
       </div>
       <div id="writesBody"></div>
       <div style="display: flex; gap: 10px; margin-top: 14px;">
@@ -2543,6 +2582,16 @@ async function resetPersistence() {
       warn: 'Données reçues du superviseur : un nœud manque ou n’a pas été renvoyé au dernier Configure',
       error: 'Données reçues du superviseur : au moins une écriture refusée par le simulateur'
     };
+    // Liste lue dans un NodeSet (--expected-nodes) : un nœud non reçu n'est pas une anomalie
+    const WRITES_HEALTH_TITLE_NODESET = {
+      none: WRITES_HEALTH_TITLE.none,
+      ok: 'Données reçues du superviseur : aucune anomalie',
+      warn: 'Données reçues du superviseur : un nœud n’a pas été renvoyé au dernier Configure',
+      error: WRITES_HEALTH_TITLE.error
+    };
+    function healthTitle(writes, health) {
+      return ((writes && writes.listSource) ? WRITES_HEALTH_TITLE_NODESET : WRITES_HEALTH_TITLE)[health];
+    }
     // Libellés de CCAcquisitionStatusEnum, comme dans WinCC OA
     const ACQ_STATE_LABEL = {
       0: 'Non configurée', 1: 'Prête', 2: 'Acquisition en cours', 3: 'Acquisition arrêtée',
@@ -2593,7 +2642,7 @@ async function resetPersistence() {
       if (!writes) return '';
       const s = writesSummaryOf(writes, p.index);
       return '<button class="dlw-btn dlw-' + s.health + '" id="pdw-' + p.index + '"'
-        + ' onclick="openWritesModal(' + p.index + ')" title="' + esc(WRITES_HEALTH_TITLE[s.health]) + '">DL'
+        + ' onclick="openWritesModal(' + p.index + ')" title="' + esc(healthTitle(writes, s.health)) + '">DL'
         + (s.refused ? ' ' + s.refused : '') + '</button>';
     }
 
@@ -2606,7 +2655,7 @@ async function resetPersistence() {
         const s = writesSummaryOf(data.writes, p.index);
         const cls = 'dlw-btn dlw-' + s.health;
         if (b.className !== cls) b.className = cls;
-        b.title = WRITES_HEALTH_TITLE[s.health];
+        b.title = healthTitle(data.writes, s.health);
         b.textContent = 'DL' + (s.refused ? ' ' + s.refused : '');
       });
       const m = document.getElementById('pdw-0');
@@ -2614,7 +2663,7 @@ async function resetPersistence() {
         const s = writesSummaryOf(data.writes, 0);
         const cls = 'dlw-btn dlw-' + s.health;
         if (m.className !== cls) m.className = cls;
-        m.title = WRITES_HEALTH_TITLE[s.health] + ' (machine : Station.* et Station.Context.*)';
+        m.title = healthTitle(data.writes, s.health) + ' (machine : Station.* et Station.Context.*)';
         m.textContent = 'DL' + (s.refused ? ' ' + s.refused : '');
       }
     }
@@ -2629,6 +2678,12 @@ async function resetPersistence() {
       document.getElementById('writesBody').innerHTML = '<div class="writes-empty">Chargement…</div>';
       document.getElementById('writesModal').classList.add('show');
       loadWritesDetail();
+    }
+
+    function toggleWritesHelp() {
+      const help = document.getElementById('writesHelp');
+      help.hidden = !help.hidden;
+      document.querySelector('.writes-help-btn').classList.toggle('active', !help.hidden);
     }
 
     function closeWritesModal() {
@@ -2699,6 +2754,10 @@ async function resetPersistence() {
           ? '<b>étendu</b> (--extended-config : Threshold, Hysteresis, TimeDelay et ExternalTimeReference présents, absents du firmware V19)'
           : 'fidèle au firmware V19 (conditions limitées à Type et ParameterIndex ; --extended-config pour ajouter les autres nœuds)');
       }
+      html += '<br>Liste des nœuds : ' + (d.listSource
+        ? 'variables inscriptibles de <b>' + esc(d.listSource.file) + '</b> ('
+          + (d.listSource.rule === 'accessLevel' ? 'AccessLevel' : 'AccessLevel inexploitable : Config.*, Context.* hors *Info*, ExternalTimeReference') + ')'
+        : 'intégrée au simulateur (--expected-nodes &lt;NodeSet.xml&gt; pour la lire dans un fichier)');
       html += '<br>' + d.summary.count + ' écriture(s) reçue(s) pour ' + (isMachine ? 'la machine' : 'ce paramètre')
         + ' (hors signe de vie), dont ' + d.summary.refused + ' refusée(s).';
       html += '</div>';
@@ -2759,7 +2818,10 @@ async function resetPersistence() {
         let stateCls = 'wst-' + r.state;
         let stateTxt = NODE_STATE_LABEL[r.state];
         if (r.state === 'refused' && l) stateTxt += ' (' + l.status + ')';
-        if (r.optional && r.state === 'missing') { stateCls = 'wst-optional'; stateTxt = 'Non envoyé (facultatif)'; }
+        if (r.optional && r.state === 'missing') {
+          stateCls = 'wst-optional';
+          stateTxt = d.listSource ? 'Non reçu' : 'Non envoyé (facultatif)';
+        }
         html += '<tr' + (r.state === 'refused' ? ' class="refused"' : '') + '>'
           + '<td>' + esc(r.label) + '</td>'
           + '<td class="mono">' + esc(r.path) + '</td>'

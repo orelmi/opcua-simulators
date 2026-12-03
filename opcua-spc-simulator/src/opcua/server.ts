@@ -20,6 +20,7 @@ import { DashboardServer } from '../dashboard/dashboard-server';
 import { CLIOptions, ParameterConfig, ParametersConfigFile, AcquisitionStatus } from '../types';
 import { parseNodeSetXml, NodeSetParseResult } from '../nodeset/nodeset-parser';
 import { WriteJournal } from './write-journal';
+import { loadExpectedNodes } from './expected-nodes';
 import path from 'path';
 import fs from 'fs';
 
@@ -334,6 +335,18 @@ export class CCSimulatorServer {
     // Journal des écritures reçues : branché avant le démarrage pour ne rien manquer
     this.writeJournal.attach(this.server);
     if (!this.nodesetMode) this.writeJournal.setStateReader(() => this.stateMachine.getStatus());
+    if (this.options.expectedNodesFile) {
+      const file = path.resolve(this.options.expectedNodesFile);
+      let expected;
+      try {
+        expected = loadExpectedNodes(file);
+      } catch (err) {
+        throw new Error(`--expected-nodes : lecture de ${file} impossible : ${(err as Error).message}`);
+      }
+      this.writeJournal.setExpectedNodes(expected);
+      console.log(`Liste des nœuds DL : ${expected.source} (${expected.rule === 'accessLevel' ? 'AccessLevel' : 'règle de chemins, AccessLevel inexploitable'})`
+        + ` : ${expected.paramSuffixes.length} par voie, ${expected.stationPaths.length} pour la station`);
+    }
 
     // Start server
     await this.server.start();

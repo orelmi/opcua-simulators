@@ -12,6 +12,7 @@
 
 import { DataType, NodeId, StatusCode, StatusCodes, Variant } from 'node-opcua';
 import type { AddressSpace, BaseNode, OPCUAServer } from 'node-opcua';
+import type { ExpectedNodes } from './expected-nodes';
 
 /** Une écriture d'un nœud (un élément de `WriteRequest.nodesToWrite`). */
 export interface WriteRecord {
@@ -82,9 +83,16 @@ export interface ScopeSummary {
   health: ScopeHealth;
 }
 
+/** Origine de la liste des nœuds : fichier NodeSet (--expected-nodes), sinon liste intégrée. */
+export interface NodeListSource {
+  file: string;
+  rule: 'accessLevel' | 'paths';
+}
+
 export interface WriteJournalSummary {
   /** Incrémenté à chaque écriture : l'IHM ne relit le détail que s'il change */
   version: number;
+  listSource: NodeListSource | null;
   configureAt: string | null;
   prevConfigureAt: string | null;
   params: Record<number, ScopeSummary>;
@@ -95,6 +103,7 @@ export interface WriteJournalSummary {
 export interface ScopeDetail {
   version: number;
   scope: string;
+  listSource: NodeListSource | null;
   configureAt: string | null;
   prevConfigureAt: string | null;
   /** Nœuds connus, dans l'ordre d'affichage, reçus ou non */
@@ -139,6 +148,12 @@ const KNOWN_MACHINE: { path: string; label: string; optional: boolean }[] = [
   { path: 'Station.Context.SpecDouble1', label: 'Diamètre de virole', optional: false },
   { path: 'Station.Context.SpecString2', label: 'Mélange de gaz', optional: true },
 ];
+
+/** Libellés d'affichage par chemin relatif (sans effet sur la liste). */
+const LABELS: Record<string, string> = Object.fromEntries([
+  ...KNOWN_PARAM.map((n) => [n.suffix, n.label]),
+  ...KNOWN_MACHINE.map((n) => [n.path, n.label]),
+]);
 
 const PARAM_HISTORY = 100;
 const MACHINE_HISTORY = 200;
@@ -213,6 +228,17 @@ export class WriteJournal {
   private version = 0;
   private addressSpace: AddressSpace | null = null;
   private stateReader: (() => number | null) | null = null;
+  /** Liste lue dans un NodeSet : remplace la liste intégrée, tous les nœuds y sont neutres */
+  private expected: ExpectedNodes | null = null;
+
+  setExpectedNodes(expected: ExpectedNodes): void {
+    this.expected = expected;
+    this.version++;
+  }
+
+  private listSource(): NodeListSource | null {
+    return this.expected ? { file: this.expected.source, rule: this.expected.rule } : null;
+  }
 
   /** Lecteur de l'état d'acquisition, pour dater l'effet des commandes reçues (absent en mode NodeSet). */
   setStateReader(reader: () => number | null): void {
@@ -276,6 +302,7 @@ export class WriteJournal {
     }
     return {
       version: this.version,
+      listSource: this.listSource(),
       configureAt: this.configureAt,
       prevConfigureAt: this.prevConfigureAt,
       params,
@@ -294,6 +321,7 @@ export class WriteJournal {
     return {
       version: this.version,
       scope: index > 0 ? `P${String(index).padStart(2, '0')}` : 'Machine',
+      listSource: this.listSource(),
       configureAt: this.configureAt,
       prevConfigureAt: this.prevConfigureAt,
       nodes: nodes.map((n) => (n.latest ? { ...n, latest: { ...n.latest, currentValue: this.readCurrent(n.latest.nodeId) } } : n)),
@@ -384,10 +412,16 @@ export class WriteJournal {
 
   private nodesForParam(index: number, data: ScopeData): KnownNode[] {
     const prefix = this.paramPrefix(index, data);
+    if (this.expected) {
+      return this.expected.paramSuffixes.map((s) => this.known(`${prefix}${s}`, LABELS[s] ?? '', true, data));
+    }
     return KNOWN_PARAM.map((n) => this.known(`${prefix}${n.suffix}`, n.label, n.optional, data));
   }
 
   private nodesForMachine(): KnownNode[] {
+    if (this.expected) {
+      return this.expected.stationPaths.map((p) => this.known(p, LABELS[p] ?? '', true, this.machine));
+    }
     return KNOWN_MACHINE.map((n) => this.known(n.path, n.label, n.optional, this.machine));
   }
 
@@ -415,7 +449,9 @@ export class WriteJournal {
     let health: ScopeHealth;
     if (data.count === 0) health = 'none';
     else if (Array.from(data.latest.values()).some((l) => !l.ok)) health = 'error';
-    else if (nodes.some((n) => !n.optional && n.state !== 'ok')) health = 'warn';
+    // Liste du NodeSet : le fichier dit ce que l'équipement accepte, pas ce que le superviseur doit
+    // envoyer ; seul un nœud écrit puis non renvoyé au dernier Configure est une anomalie
+    else if (this.expected ? nodes.some((n) => n.state === 'stale') : nodes.some((n) => !n.optional && n.state !== 'ok')) health = 'warn';
     else health = 'ok';
     return { count: data.count, refused: data.refused, lastAt: data.lastAt, health };
   }

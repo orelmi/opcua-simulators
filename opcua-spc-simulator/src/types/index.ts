@@ -189,6 +189,11 @@ export interface CLIOptions {
    * Station.ExternalTimeReference, absents du firmware V19 réel (défaut : false, fidèle à l'équipement)
    */
   extendedConfig?: boolean;
+  /**
+   * Fichier NodeSet dont les variables inscriptibles forment la liste des nœuds des popups « DL »
+   * (défaut : liste intégrée)
+   */
+  expectedNodesFile?: string;
 }
 
 export enum AcquisitionStatus {

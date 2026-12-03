@@ -82,6 +82,7 @@ Le serveur démarre sur `opc.tcp://localhost:4840` et le dashboard sur `http://l
 | `--node-id-format <format>` | Format des NodeId: "string" ou "numeric" | string |
 | `--list-scenarios` | Lister les scénarios disponibles | - |
 | `--extended-config` | Modèle étendu : ajoute `Start/StopCondition.Threshold`, `Hysteresis`, `TimeDelay` et `Station.ExternalTimeReference`, absents du firmware V19 réel, et contrôle au Configure la règle `StartCondition.Threshold ≥ StopCondition.Threshold` (sinon `ConfigurationError` avec le message dans `Context.StringInfo1`). Sans l'option, l'écriture de ces nœuds est refusée (`BadNodeIdUnknown`), comme sur l'équipement. En NodeId numérique, ces nœuds prennent la plage 9000+ sans décaler les autres | désactivé |
+| `--expected-nodes <path>` | Fichier NodeSet XML (ex. `Opc.Ua.CC.NodeSet_v1.9.xml`) dont les variables inscriptibles forment la liste des nœuds des popups « DL » (voir ci-dessous). Un fichier illisible arrête le démarrage | liste intégrée |
 
 ---
 
@@ -104,6 +105,25 @@ mémoire et se vide au redémarrage.
   gamme, procédé…) ; s'y ajoutent le signe de vie et les
   commandes reçues avec l'état d'acquisition avant et juste après chacune : une commande acceptée en
   OPC UA mais refusée par la machine d'état y apparaît « Sans effet ».
+- **Liste lue dans un NodeSet** (`--expected-nodes`) : à la place de la liste intégrée, les popups
+  affichent les variables inscriptibles du fichier — celles d'une instance de `CCParameterType`
+  (chemins relatifs appliqués à chaque voie) et celles de la station (type `CCStationType`), hors
+  commandes et signe de vie. « Inscriptible » : bit d'écriture de l'`AccessLevel` ; si cet attribut est
+  inexploitable (valeur hors d'un octet ou aucune variable inscriptible, comme l'export SiOME du NodeSet
+  thermie, à 2048 partout), on retient `Config.*` par voie et `Config.*`, `Context.*` (hors `*Info*`),
+  `ExternalTimeReference` pour la station. Le fichier dit ce que l'équipement accepte, pas ce que le
+  superviseur doit envoyer : un nœud non reçu y est neutre (« Non reçu »), et la pastille n'est orange
+  que si un nœud reçu n'a pas été renvoyé au dernier Configure, rouge si une écriture est refusée.
+  Exemple (simulateur 1, OPC UA sur 4841, tableau de bord sur 3001) :
+
+  ```bat
+  npm run dev -- -P 4841 -w 3001 --extended-config --expected-nodes D:/WinCC_OA_Proj/fra_msp_v2.1/source/Opc.Ua.CC.NodeSet_v1.9.xml
+  ```
+
+  Sous Windows, écrire le chemin avec des `/` (accepté par Node) évite les soucis d'échappement des `\`
+  dans les scripts ; un chemin relatif part du dossier de lancement. Au démarrage, la console confirme
+  le fichier lu : `Liste des nœuds DL : Opc.Ua.CC.NodeSet_v1.9.xml (AccessLevel) : 13 par voie, 23 pour
+  la station`, et la popup le rappelle sur sa ligne « Liste des nœuds ».
 - La référence de temps (`Station.ExternalTimeReference`) n'apparaît qu'en dernière valeur, pas dans
   l'historique, pour ne pas en chasser les commandes. Elle n'existe qu'avec `--extended-config`.
 - API : `GET /api/datalogger-writes` (synthèse), `GET /api/datalogger-writes/<n>` (paramètre),
