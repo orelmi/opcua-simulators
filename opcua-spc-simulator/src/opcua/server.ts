@@ -11,6 +11,7 @@ import {
   SecurityPolicy,
   OPCUACertificateManager,
 } from 'node-opcua';
+import type * as net from 'net';
 import { AddressSpaceBuilder } from './address-space-builder';
 import { NodeSetAddressSpaceBuilder } from './nodeset-address-space-builder';
 import { SQLiteHistoryStore } from '../database/sqlite-store';
@@ -57,6 +58,8 @@ export class CCSimulatorServer {
   private addressSpaceBuilder: AddressSpaceBuilder | null = null;
   private connectionBlockingEnabled: boolean = false;
   private connectionBlockingIntervalId: NodeJS.Timeout | null = null;
+  /** OPC UA endpoints suspended by connection blocking (not listening) */
+  private endPointsSuspended: boolean = false;
   private nodesetMode: boolean = false;
   private nodesetParseResult: NodeSetParseResult | null = null;
   /** Écritures OPC UA reçues (configuration, contexte, commandes envoyées au datalogger) */
@@ -638,7 +641,10 @@ export class CCSimulatorServer {
 
   /**
    * Enable or disable connection blocking mode
-   * When enabled, all existing clients are disconnected and new connections are rejected
+   * When enabled, the OPC UA endpoints stop listening (new connections are refused at TCP level,
+   * like an unplugged cable or a powered-off device) and all existing clients are disconnected.
+   * Before, connections were still accepted and closed every 500 ms, so the client kept
+   * reconnecting for a fraction of a second during the "cut".
    * @param enabled - true to block connections, false to allow
    * @returns Number of clients disconnected (if enabling)
    */
@@ -648,12 +654,15 @@ export class CCSimulatorServer {
 
     let disconnectedCount = 0;
 
-    // If enabling blocking, disconnect all existing clients and start blocking interval
+    // If enabling blocking, stop listening, disconnect all existing clients and start the fallback interval
     if (enabled && !wasEnabled) {
+      // The listening socket is closed synchronously; existing channels are kept by node-opcua,
+      // hence the disconnection right after.
+      this.suspendEndPoints();
       disconnectedCount = this.disconnectAllClients();
-      console.log(`Connection blocking enabled, disconnected ${disconnectedCount} client(s)`);
+      console.log(`Connection blocking enabled, endpoints no longer listening, disconnected ${disconnectedCount} client(s)`);
 
-      // Start interval to continuously disconnect any new connections
+      // Fallback, if the endpoints could not be suspended: disconnect any new connection
       this.connectionBlockingIntervalId = setInterval(() => {
         if (this.connectionBlockingEnabled && this.getConnectedClientCount() > 0) {
           const count = this.disconnectAllClients();
@@ -668,10 +677,60 @@ export class CCSimulatorServer {
         clearInterval(this.connectionBlockingIntervalId);
         this.connectionBlockingIntervalId = null;
       }
+      this.resumeEndPoints();
       console.log('Connection blocking disabled, new connections allowed');
     }
 
     return disconnectedCount;
+  }
+
+  /**
+   * Listening sockets of the OPC UA endpoints. node-opcua's own suspendEndPoints() is not used: it
+   * marks the endpoint as stopped, and a TCP connection accepted just before then fails an assertion
+   * ("OPCUAServerEndPoint must be started") that kills the whole process. Closing the listening
+   * socket only keeps the endpoint "started": a connection in progress is simply cut.
+   */
+  private listeningSockets(): { ep: { port: number; host?: string }; socket: net.Server }[] {
+    const endpoints = ((this.server as any)?.endpoints || []) as any[];
+    return endpoints
+      .filter((ep) => ep && ep._server)
+      .map((ep) => ({ ep, socket: ep._server as net.Server }));
+  }
+
+  /** Stop listening on the OPC UA endpoints: new connections are refused (ECONNREFUSED). */
+  private suspendEndPoints(): void {
+    if (this.endPointsSuspended) {
+      return;
+    }
+    for (const { socket } of this.listeningSockets()) {
+      try {
+        if (socket.listening) {
+          socket.close();
+          this.endPointsSuspended = true;
+        }
+      } catch (error) {
+        console.error('Failed to stop listening on an OPC UA endpoint (fallback: periodic disconnection):', error);
+      }
+    }
+  }
+
+  /** Listen again on the OPC UA endpoints, only if they were closed here. */
+  private resumeEndPoints(): void {
+    if (!this.endPointsSuspended) {
+      return;
+    }
+    this.endPointsSuspended = false;
+    for (const { ep, socket } of this.listeningSockets()) {
+      if (socket.listening) {
+        continue;
+      }
+      const onError = (err: Error) => console.error(`Failed to listen again on OPC UA port ${ep.port}:`, err);
+      socket.once('error', onError);
+      socket.listen({ port: ep.port, host: ep.host }, () => {
+        socket.removeListener('error', onError);
+        console.log(`OPC UA endpoint listening again on port ${ep.port}`);
+      });
+    }
   }
 
   /**

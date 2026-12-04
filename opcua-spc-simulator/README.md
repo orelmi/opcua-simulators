@@ -133,6 +133,8 @@ mémoire et se vide au redémarrage.
 - **Machine** : Affiche l'état actuel avec boutons Configure, Start, Stop, Reset
 - **Fréquences de mise à jour** : Sliders pour ajuster les fréquences SPC et EngValue
 - **Clients OPC UA** : Liste des clients connectés avec bouton "Disconnect All" pour simuler une perte de communication
+  - **Disconnect All** : ferme une fois les sessions ouvertes ; le client se reconnecte aussitôt (micro-coupure).
+  - **Block Connections** : le serveur cesse d'écouter sur son port (connexion refusée, `ECONNREFUSED`, comme un câble débranché ou un équipement éteint) et ferme les sessions ouvertes, jusqu'au déblocage. L'état d'acquisition de la station n'est pas modifié.
 
 ### Colonne centrale - Paramètres
 - Cards pour chaque paramètre avec SampleValue, EngValue et sparklines
